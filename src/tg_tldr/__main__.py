@@ -37,7 +37,7 @@ async def run_daemon(config_path: str) -> None:
     await db.connect()
 
     collector = MessageCollector(config, db)
-    await collector.start()
+    telegram_client = await collector.start()
 
     summarizer = Summarizer(config, db)
     scheduler = SummaryScheduler(config, summarizer, collector)
@@ -55,9 +55,21 @@ async def run_daemon(config_path: str) -> None:
 
     logger.info("tg-tldr is running. Press Ctrl+C to stop.")
 
+    stop_task = asyncio.create_task(stop_event.wait())
+    disconnect_task = asyncio.shield(telegram_client.disconnected)
+
     try:
-        await stop_event.wait()
+        done, _ = await asyncio.wait(
+            {stop_task, disconnect_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if disconnect_task in done and not stop_event.is_set():
+            await disconnect_task
+            raise ConnectionError("Telegram client disconnected unexpectedly")
     finally:
+        stop_task.cancel()
+        disconnect_task.cancel()
+        await asyncio.gather(stop_task, disconnect_task, return_exceptions=True)
         scheduler.stop()
         await collector.stop()
         await db.close()

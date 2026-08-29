@@ -1,7 +1,9 @@
 """Scheduled task management using APScheduler."""
 
+import asyncio
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -26,6 +28,7 @@ class SummaryScheduler:
         self.summarizer = summarizer
         self.collector = collector
         self.scheduler = AsyncIOScheduler()
+        self._summary_lock = asyncio.Lock()
 
     def start(self) -> None:
         """Start the scheduler with configured schedule."""
@@ -57,21 +60,57 @@ class SummaryScheduler:
 
     async def _run_daily_summary(self) -> None:
         """Run the daily summary job for all groups."""
-        yesterday = date.today() - timedelta(days=1)
+        timezone = ZoneInfo(self.config.summary.timezone)
+        yesterday = datetime.now(timezone).date() - timedelta(days=1)
         logger.info(f"Running daily summary for {yesterday}")
 
-        for group in self.config.groups:
-            try:
-                summary = await self.summarizer.summarize_group(group, yesterday)
+        await self._run_summaries(yesterday, reuse_existing=True)
 
-                if summary:
-                    target = self.config.get_summary_target(group)
-                    if target:
-                        header = f"📋 【{group.name}】{yesterday} 群聊总结\n\n"
-                        await self.collector.send_message(target, header + summary)
-                        logger.info(f"Sent summary for {group.name} to {target}")
-            except Exception as e:
-                logger.exception(f"Failed to summarize {group.name}: {e}")
+    async def run_startup_catchup(self) -> None:
+        """Deliver yesterday's summary after a post-schedule startup."""
+        timezone = ZoneInfo(self.config.summary.timezone)
+        now = datetime.now(timezone)
+        hour, minute = map(int, self.config.summary.schedule.split(":"))
+        scheduled_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+        if now < scheduled_at:
+            return
+
+        yesterday = now.date() - timedelta(days=1)
+        logger.info(f"Checking missed daily summary for {yesterday}")
+        await self._run_summaries(yesterday, reuse_existing=True)
+
+    async def _run_summaries(self, target_date: date, *, reuse_existing: bool) -> None:
+        """Generate and deliver summaries, reusing undelivered content when requested."""
+        async with self._summary_lock:
+            for group in self.config.groups:
+                try:
+                    stored = None
+                    if reuse_existing:
+                        stored = await self.summarizer.db.get_summary(group.id, target_date)
+                        if stored is not None and stored.sent_at is not None:
+                            logger.info(
+                                f"Summary for {group.name} on {target_date} already sent"
+                            )
+                            continue
+
+                    summary = (
+                        stored.summary
+                        if stored is not None
+                        else await self.summarizer.summarize_group(group, target_date)
+                    )
+
+                    if summary:
+                        target = self.config.get_summary_target(group)
+                        if target:
+                            header = f"📋 【{group.name}】{target_date} 群聊总结\n\n"
+                            await self.collector.send_message(target, header + summary)
+                            await self.summarizer.db.mark_summary_sent(group.id, target_date)
+                            logger.info(f"Sent summary for {group.name} to {target}")
+                        elif not reuse_existing:
+                            logger.info(f"Summary for {group.name}:\n{summary}")
+                except Exception as e:
+                    logger.exception(f"Failed to summarize {group.name}: {e}")
 
     async def run_manual_summary(self, target_date: date | None = None) -> None:
         """Manually trigger summary generation."""
@@ -79,18 +118,4 @@ class SummaryScheduler:
             target_date = date.today() - timedelta(days=1)
 
         logger.info(f"Manual summary triggered for {target_date}")
-
-        for group in self.config.groups:
-            try:
-                summary = await self.summarizer.summarize_group(group, target_date)
-
-                if summary:
-                    target = self.config.get_summary_target(group)
-                    if target:
-                        header = f"📋 【{group.name}】{target_date} 群聊总结\n\n"
-                        await self.collector.send_message(target, header + summary)
-                        logger.info(f"Sent summary for {group.name} to {target}")
-                    else:
-                        logger.info(f"Summary for {group.name}:\n{summary}")
-            except Exception as e:
-                logger.exception(f"Failed to summarize {group.name}: {e}")
+        await self._run_summaries(target_date, reuse_existing=False)

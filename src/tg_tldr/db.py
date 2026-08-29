@@ -31,6 +31,7 @@ class Summary:
     date: date
     summary: str
     created_at: datetime
+    sent_at: datetime | None
 
 
 class Database:
@@ -79,6 +80,7 @@ class Database:
                 date DATE NOT NULL,
                 summary TEXT NOT NULL,
                 created_at DATETIME NOT NULL,
+                sent_at DATETIME,
                 UNIQUE(group_id, date)
             );
 
@@ -93,6 +95,15 @@ class Database:
             );
             """
         )
+
+        cursor = await self._conn.execute("PRAGMA table_info(summaries)")
+        columns = {row[1] for row in await cursor.fetchall()}
+        if "sent_at" not in columns:
+            await self._conn.execute("ALTER TABLE summaries ADD COLUMN sent_at DATETIME")
+            await self._conn.execute(
+                "UPDATE summaries SET sent_at = created_at WHERE sent_at IS NULL"
+            )
+
         await self._conn.commit()
 
     async def _index_message(self, msg_id: int, group_id: int, text: str) -> None:
@@ -221,7 +232,7 @@ class Database:
         assert self._conn is not None
         cursor = await self._conn.execute(
             """
-            SELECT id, group_id, group_name, date, summary, created_at
+            SELECT id, group_id, group_name, date, summary, created_at, sent_at
             FROM summaries
             WHERE group_id = ? AND date = ?
             """,
@@ -237,7 +248,26 @@ class Database:
             date=date.fromisoformat(row[3]),
             summary=row[4],
             created_at=datetime.fromisoformat(row[5]),
+            sent_at=datetime.fromisoformat(row[6]) if row[6] else None,
         )
+
+    async def mark_summary_sent(self, group_id: int, target_date: date) -> None:
+        """Mark a generated summary as delivered."""
+        assert self._conn is not None
+        cursor = await self._conn.execute(
+            """
+            UPDATE summaries
+            SET sent_at = ?
+            WHERE group_id = ? AND date = ?
+            """,
+            (datetime.now().isoformat(), group_id, target_date.isoformat()),
+        )
+        if cursor.rowcount != 1:
+            await self._conn.rollback()
+            raise LookupError(
+                f"Summary not found for group {group_id} on {target_date.isoformat()}"
+            )
+        await self._conn.commit()
 
     async def purge_messages_before(self, before_date: date) -> int:
         """Delete messages older than the given date. Returns deleted count."""

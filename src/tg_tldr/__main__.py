@@ -33,16 +33,6 @@ async def run_daemon(config_path: str) -> None:
         logger.error("ANTHROPIC_API_KEY must be set in .env")
         sys.exit(1)
 
-    db = Database(config.data_dir / "messages.db")
-    await db.connect()
-
-    collector = MessageCollector(config, db)
-    telegram_client = await collector.start()
-
-    summarizer = Summarizer(config, db)
-    scheduler = SummaryScheduler(config, summarizer, collector)
-    scheduler.start()
-
     stop_event = asyncio.Event()
 
     def handle_signal() -> None:
@@ -53,25 +43,62 @@ async def run_daemon(config_path: str) -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, handle_signal)
 
-    logger.info("tg-tldr is running. Press Ctrl+C to stop.")
-
-    stop_task = asyncio.create_task(stop_event.wait())
-    disconnect_task = asyncio.shield(telegram_client.disconnected)
+    db = Database(config.data_dir / "messages.db")
+    await db.connect()
+    summarizer = Summarizer(config, db)
 
     try:
-        done, _ = await asyncio.wait(
-            {stop_task, disconnect_task},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        if disconnect_task in done and not stop_event.is_set():
-            await disconnect_task
-            raise ConnectionError("Telegram client disconnected unexpectedly")
+        while not stop_event.is_set():
+            collector = MessageCollector(config, db)
+            scheduler: SummaryScheduler | None = None
+            connect_task = asyncio.create_task(collector.start())
+            stop_task = asyncio.create_task(stop_event.wait())
+            disconnect_task: asyncio.Future[None] | None = None
+
+            try:
+                done, _ = await asyncio.wait(
+                    {connect_task, stop_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if stop_task in done:
+                    break
+
+                telegram_client = await connect_task
+                scheduler = SummaryScheduler(config, summarizer, collector)
+                scheduler.start()
+                await scheduler.run_startup_catchup()
+                logger.info("tg-tldr is running. Press Ctrl+C to stop.")
+
+                disconnect_task = asyncio.shield(telegram_client.disconnected)
+                done, _ = await asyncio.wait(
+                    {stop_task, disconnect_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if stop_task in done:
+                    break
+
+                await disconnect_task
+                raise ConnectionError("Telegram client disconnected unexpectedly")
+            except ConnectionError as error:
+                if not stop_event.is_set():
+                    logger.warning(f"Telegram connection lost; retrying: {error}")
+            finally:
+                connect_task.cancel()
+                stop_task.cancel()
+                if disconnect_task is None:
+                    await asyncio.gather(connect_task, stop_task, return_exceptions=True)
+                else:
+                    disconnect_task.cancel()
+                    await asyncio.gather(
+                        connect_task,
+                        stop_task,
+                        disconnect_task,
+                        return_exceptions=True,
+                    )
+                if scheduler is not None:
+                    scheduler.stop()
+                await collector.stop()
     finally:
-        stop_task.cancel()
-        disconnect_task.cancel()
-        await asyncio.gather(stop_task, disconnect_task, return_exceptions=True)
-        scheduler.stop()
-        await collector.stop()
         await db.close()
         logger.info("Shutdown complete")
 

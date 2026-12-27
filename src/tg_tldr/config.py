@@ -48,6 +48,7 @@ class GroupConfig:
     summary_to: int | None = None
     filters: FilterConfig = field(default_factory=FilterConfig)
     prompt: str | None = None
+    thinking: bool | None = None
 
 
 @dataclass
@@ -59,6 +60,7 @@ class SummaryConfig:
     default_send_to: int | None = None
     model: str = "claude-sonnet-4-20250514"
     prompt: str | None = None
+    thinking: bool = False
 
 
 @dataclass
@@ -97,6 +99,24 @@ class Config:
         return None
 
 
+def _load_bool(value: object, *, field_name: str, default: bool) -> bool:
+    """Load a required boolean-like config value with validation."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise TypeError(f"{field_name} must be a boolean")
+
+
+def _load_optional_bool(value: object, *, field_name: str) -> bool | None:
+    """Load an optional boolean config value with validation."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    raise TypeError(f"{field_name} must be a boolean")
+
+
 def load_config(config_path: str = "config.yaml") -> Config:
     """Load configuration from YAML file and environment variables."""
     load_dotenv()
@@ -121,6 +141,10 @@ def load_config(config_path: str = "config.yaml") -> Config:
     groups = []
     for g in data.get("groups", []):
         filters_data = g.get("filters", {})
+        group_thinking = _load_optional_bool(
+            g.get("thinking"),
+            field_name=f"groups[{g['name']}].thinking",
+        )
         filters = FilterConfig(
             ignore_users=filters_data.get("ignore_users", []),
             only_users=filters_data.get("only_users", []),
@@ -134,16 +158,23 @@ def load_config(config_path: str = "config.yaml") -> Config:
                 summary_to=g.get("summary_to"),
                 filters=filters,
                 prompt=g.get("prompt"),
+                thinking=group_thinking,
             )
         )
 
     summary_data = data.get("summary", {})
+    summary_thinking = _load_bool(
+        summary_data.get("thinking"),
+        field_name="summary.thinking",
+        default=False,
+    )
     summary_config = SummaryConfig(
         schedule=summary_data.get("schedule", "09:00"),
         timezone=summary_data.get("timezone", "Asia/Shanghai"),
         default_send_to=summary_data.get("default_send_to"),
         model=summary_data.get("model", "claude-sonnet-4-20250514"),
         prompt=summary_data.get("prompt"),
+        thinking=summary_thinking,
     )
 
     return Config(

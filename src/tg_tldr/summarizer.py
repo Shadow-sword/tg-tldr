@@ -5,6 +5,7 @@ import string
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import Any, cast
 
 import anthropic
 from anthropic.types import TextBlock
@@ -13,6 +14,7 @@ from .config import Config, GroupConfig
 from .db import Database, Message
 
 logger = logging.getLogger(__name__)
+THINKING_BUDGET_TOKENS = 1024
 
 
 class SafeFormatter(string.Formatter):
@@ -101,8 +103,31 @@ class Summarizer:
         if text_parts:
             return "\n\n".join(text_parts)
 
-        logger.error(f"No text block found in Anthropic response. Content block types: {block_types}")
+        logger.error(
+            "No text block found in Anthropic response. Content block types: %s",
+            block_types,
+        )
         return None
+
+    def _resolve_thinking(self, group: GroupConfig) -> bool:
+        """Resolve whether thinking mode is enabled for a group."""
+        if group.thinking is not None:
+            return group.thinking
+        return self.config.summary.thinking
+
+    def _build_summary_request(self, group: GroupConfig, prompt: str) -> dict[str, Any]:
+        """Build the Anthropic API request payload for a summary."""
+        request: dict[str, Any] = {
+            "model": self.config.summary.model,
+            "max_tokens": 2048,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if self._resolve_thinking(group):
+            request["thinking"] = {
+                "type": "enabled",
+                "budget_tokens": THINKING_BUDGET_TOKENS,
+            }
+        return request
 
     async def summarize_group(self, group: GroupConfig, target_date: date) -> str | None:
         """Generate a summary for a group on a specific date."""
@@ -126,11 +151,8 @@ class Summarizer:
 
         logger.info(f"Generating summary for {group.name} ({len(messages)} messages)")
 
-        response = self.client.messages.create(
-            model=self.config.summary.model,
-            max_tokens=2048,
-            messages=[{"role": "user", "content": prompt}],
-        )
+        request = self._build_summary_request(group, prompt)
+        response = self.client.messages.create(**cast(Any, request))
 
         summary = self._extract_summary_text(response.content)
         if summary is None:

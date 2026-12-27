@@ -65,6 +65,7 @@ groups:
   - name: "技术群"
     id: -1001234567890        # 群聊 ID
     summary_to: -1009999999999  # 总结发送目标
+    thinking: true              # 单群思考模式（覆盖全局，可选）
     filters:
       ignore_users: [123456789]           # 屏蔽用户
       ignore_keywords: ["*广告*", "*推广*"]  # 屏蔽关键词（支持 * 通配符）
@@ -77,7 +78,10 @@ summary:
   timezone: "Asia/Shanghai"
   default_send_to: -1009999999999
   model: "claude-sonnet-4-20250514"
+  thinking: false                # 全局思考模式，默认关闭
 ```
+
+`summary.thinking` 和 `groups[].thinking` 都是布尔开关，优先级为 `groups[].thinking > summary.thinking`。关闭时不会向模型请求发送 `thinking` 参数；开启时会发送 Anthropic 风格的 `thinking` 参数。如果当前模型或网关不支持该参数，本次总结会直接报错而不是静默降级。
 
 ### 过滤规则
 

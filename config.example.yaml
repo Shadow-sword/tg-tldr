@@ -5,6 +5,8 @@ groups:
   - name: "技术群"
     id: -1001234567890
     summary_to: -1009999999999
+    # 单群思考模式（覆盖全局配置，可选）
+    # thinking: true
     # 自定义总结提示词（覆盖全局提示词，可选）
     # 支持占位符：{group_name} {date} {messages} {message_count}
     # prompt: |
@@ -33,6 +35,8 @@ summary:
   timezone: "Asia/Shanghai"
   default_send_to: -1009999999999
   model: "claude-sonnet-4-20250514"
+  # 全局思考模式（默认 false，可被 groups[].thinking 覆盖）
+  thinking: false
   # 全局总结提示词（覆盖内置默认提示词，可选）
   # 支持占位符：{group_name} {date} {messages} {message_count}
   # prompt: |

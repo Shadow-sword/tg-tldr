@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 from tg_tldr.config import Config, GroupConfig, SummaryConfig, load_config
@@ -31,6 +32,23 @@ def test_group_prompt_defaults_to_none(tmp_path: Path):
     }
     config = load_config(_write_config(tmp_path, data))
     assert config.groups[0].prompt is None
+    assert config.groups[0].thinking is None
+
+
+def test_group_thinking_parsed(tmp_path: Path):
+    data = {
+        "groups": [{"name": "test", "id": -100, "thinking": True}],
+    }
+    config = load_config(_write_config(tmp_path, data))
+    assert config.groups[0].thinking is True
+
+
+def test_group_thinking_false_parsed(tmp_path: Path):
+    data = {
+        "groups": [{"name": "test", "id": -100, "thinking": False}],
+    }
+    config = load_config(_write_config(tmp_path, data))
+    assert config.groups[0].thinking is False
 
 
 def test_summary_prompt_parsed(tmp_path: Path):
@@ -46,6 +64,42 @@ def test_summary_prompt_defaults_to_none(tmp_path: Path):
     data = {"groups": []}
     config = load_config(_write_config(tmp_path, data))
     assert config.summary.prompt is None
+    assert config.summary.thinking is False
+
+
+def test_summary_thinking_parsed(tmp_path: Path):
+    data = {
+        "groups": [],
+        "summary": {"thinking": True},
+    }
+    config = load_config(_write_config(tmp_path, data))
+    assert config.summary.thinking is True
+
+
+def test_summary_thinking_false_parsed(tmp_path: Path):
+    data = {
+        "groups": [],
+        "summary": {"thinking": False},
+    }
+    config = load_config(_write_config(tmp_path, data))
+    assert config.summary.thinking is False
+
+
+def test_summary_thinking_rejects_non_boolean(tmp_path: Path):
+    data = {
+        "groups": [],
+        "summary": {"thinking": "false"},
+    }
+    with pytest.raises(TypeError, match="summary.thinking must be a boolean"):
+        load_config(_write_config(tmp_path, data))
+
+
+def test_group_thinking_rejects_non_boolean(tmp_path: Path):
+    data = {
+        "groups": [{"name": "test", "id": -100, "thinking": "false"}],
+    }
+    with pytest.raises(TypeError, match=r"groups\[test\]\.thinking must be a boolean"):
+        load_config(_write_config(tmp_path, data))
 
 
 def test_safe_formatter_known_keys():
@@ -106,3 +160,19 @@ def test_resolve_prompt_file_reference(tmp_path: Path):
     summarizer.config = config
     result = summarizer._resolve_prompt(group)
     assert result == "from file {group_name}"
+
+
+def test_resolve_thinking_uses_summary_default():
+    config = Config(summary=SummaryConfig(thinking=True))
+    group = GroupConfig(name="test", id=-100)
+    summarizer = Summarizer.__new__(Summarizer)
+    summarizer.config = config
+    assert summarizer._resolve_thinking(group) is True
+
+
+def test_resolve_thinking_group_overrides_summary():
+    config = Config(summary=SummaryConfig(thinking=True))
+    group = GroupConfig(name="test", id=-100, thinking=False)
+    summarizer = Summarizer.__new__(Summarizer)
+    summarizer.config = config
+    assert summarizer._resolve_thinking(group) is False

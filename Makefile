@@ -75,10 +75,10 @@ docker-logs:  ## 查看容器日志
 DOCKER_EXEC = docker compose exec tg-tldr python -m tg_tldr
 
 docker-summary:  ## [Docker] 生成昨日总结
-	$(DOCKER_EXEC) summary
+	$(DOCKER_EXEC) summary --via-daemon
 
 docker-summary-date:  ## [Docker] 生成指定日期总结（用法: make docker-summary-date DATE=2026-01-30）
-	$(DOCKER_EXEC) summary -d $(DATE)
+	$(DOCKER_EXEC) summary --via-daemon -d $(DATE)
 
 docker-search:  ## [Docker] 搜索消息（用法: make docker-search KEYWORD="Python" GROUP="技术群" FROM=2026-01-01 TO=2026-01-31）
 	$(DOCKER_EXEC) search "$(KEYWORD)" $(if $(GROUP),-g "$(GROUP)",) $(if $(FROM),--from "$(FROM)",) $(if $(TO),--to "$(TO)",) $(if $(LIMIT),-n $(LIMIT),)

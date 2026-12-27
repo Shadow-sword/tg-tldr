@@ -80,8 +80,10 @@ class SummaryScheduler:
         logger.info(f"Checking missed daily summary for {yesterday}")
         await self._run_summaries(yesterday, reuse_existing=True)
 
-    async def _run_summaries(self, target_date: date, *, reuse_existing: bool) -> None:
+    async def _run_summaries(self, target_date: date, *, reuse_existing: bool) -> str:
         """Generate and deliver summaries, reusing undelivered content when requested."""
+        output: list[str] = []
+        failed = False
         async with self._summary_lock:
             for group in self.config.groups:
                 try:
@@ -89,9 +91,7 @@ class SummaryScheduler:
                     if reuse_existing:
                         stored = await self.summarizer.db.get_summary(group.id, target_date)
                         if stored is not None and stored.sent_at is not None:
-                            logger.info(
-                                f"Summary for {group.name} on {target_date} already sent"
-                            )
+                            logger.info(f"Summary for {group.name} on {target_date} already sent")
                             continue
 
                     summary = (
@@ -100,22 +100,36 @@ class SummaryScheduler:
                         else await self.summarizer.summarize_group(group, target_date)
                     )
 
-                    if summary:
-                        target = self.config.get_summary_target(group)
-                        if target:
-                            header = f"📋 【{group.name}】{target_date} 群聊总结\n\n"
-                            await self.collector.send_message(target, header + summary)
-                            await self.summarizer.db.mark_summary_sent(group.id, target_date)
-                            logger.info(f"Sent summary for {group.name} to {target}")
-                        elif not reuse_existing:
-                            logger.info(f"Summary for {group.name}:\n{summary}")
-                except Exception as e:
-                    logger.exception(f"Failed to summarize {group.name}: {e}")
+                    if not summary:
+                        output.append(f"No messages for {group.name} on {target_date}")
+                        continue
 
-    async def run_manual_summary(self, target_date: date | None = None) -> None:
+                    target = self.config.get_summary_target(group)
+                    if target:
+                        header = f"📋 【{group.name}】{target_date} 群聊总结\n\n"
+                        await self.collector.send_message(target, header + summary)
+                        await self.summarizer.db.mark_summary_sent(group.id, target_date)
+                        message = f"Sent summary for {group.name} to {target}"
+                    elif not reuse_existing:
+                        message = f"Summary for {group.name}:\n{summary}"
+                    else:
+                        continue
+                    logger.info(message)
+                except Exception as e:
+                    message = f"Failed to summarize {group.name}: {e}"
+                    logger.exception(message)
+                    failed = True
+                output.append(message)
+
+        report = "\n".join(output)
+        if failed and not reuse_existing:
+            raise RuntimeError(report)
+        return report
+
+    async def run_manual_summary(self, target_date: date | None = None) -> str:
         """Manually trigger summary generation."""
         if target_date is None:
             target_date = date.today() - timedelta(days=1)
 
         logger.info(f"Manual summary triggered for {target_date}")
-        await self._run_summaries(target_date, reuse_existing=False)
+        return await self._run_summaries(target_date, reuse_existing=False)

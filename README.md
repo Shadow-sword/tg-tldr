@@ -129,6 +129,10 @@ make docker-run
 # 登录成功后，后台运行
 make docker-up
 
+# 通过常驻进程生成并投递总结，复用已有 Telegram 会话
+make docker-summary
+make docker-summary-date DATE=2026-01-30
+
 # 修改配置后重启
 make docker-restart
 

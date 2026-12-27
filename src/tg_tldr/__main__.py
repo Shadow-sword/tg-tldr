@@ -6,6 +6,7 @@ import logging
 import signal
 import sys
 from datetime import date, datetime
+from functools import partial
 
 from .collector import MessageCollector
 from .config import load_config
@@ -19,6 +20,23 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 logger = logging.getLogger(__name__)
+
+
+async def handle_summary_request(
+    scheduler: SummaryScheduler, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+) -> None:
+    """Run a manual summary on the daemon's existing Telegram connection."""
+    try:
+        # An idle local client must not hold up shutdown or Telegram reconnection.
+        request = await asyncio.wait_for(reader.readline(), timeout=5)
+        target_date = date.fromisoformat(request.decode().strip())
+        output = await scheduler.run_manual_summary(target_date)
+        writer.write(f"OK\n{output}".encode())
+    except Exception as error:
+        writer.write(f"ERROR\n{type(error).__name__}: {error}".encode())
+    finally:
+        writer.close()
+        await writer.wait_closed()
 
 
 async def run_daemon(config_path: str) -> None:
@@ -46,11 +64,13 @@ async def run_daemon(config_path: str) -> None:
     db = Database(config.data_dir / "messages.db")
     await db.connect()
     summarizer = Summarizer(config, db)
+    socket_path = config.data_dir / "summary.sock"
 
     try:
         while not stop_event.is_set():
             collector = MessageCollector(config, db)
             scheduler: SummaryScheduler | None = None
+            summary_server: asyncio.Server | None = None
             connect_task = asyncio.create_task(collector.start())
             stop_task = asyncio.create_task(stop_event.wait())
             disconnect_task: asyncio.Future[None] | None = None
@@ -66,6 +86,10 @@ async def run_daemon(config_path: str) -> None:
                 telegram_client = await connect_task
                 scheduler = SummaryScheduler(config, summarizer, collector)
                 scheduler.start()
+                summary_server = await asyncio.start_unix_server(
+                    partial(handle_summary_request, scheduler), socket_path
+                )
+                socket_path.chmod(0o600)
                 await scheduler.run_startup_catchup()
                 logger.info("tg-tldr is running. Press Ctrl+C to stop.")
 
@@ -95,6 +119,10 @@ async def run_daemon(config_path: str) -> None:
                         disconnect_task,
                         return_exceptions=True,
                     )
+                if summary_server is not None:
+                    summary_server.close()
+                    await summary_server.wait_closed()
+                    socket_path.unlink(missing_ok=True)
                 if scheduler is not None:
                     scheduler.stop()
                 await collector.stop()
@@ -103,9 +131,27 @@ async def run_daemon(config_path: str) -> None:
         logger.info("Shutdown complete")
 
 
-async def run_summary(config_path: str, target_date: date) -> None:
+async def run_summary(config_path: str, target_date: date, *, via_daemon: bool = False) -> None:
     """Run a one-off summary for a specific date."""
     config = load_config(config_path)
+
+    if via_daemon:
+        try:
+            reader, writer = await asyncio.open_unix_connection(config.data_dir / "summary.sock")
+        except (FileNotFoundError, ConnectionRefusedError):
+            sys.exit("Summary daemon is unavailable. Check that tg-tldr is connected to Telegram.")
+        try:
+            writer.write(f"{target_date}\n".encode())
+            await writer.drain()
+            status = await reader.readline()
+            output = (await reader.read()).decode()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+        if status != b"OK\n":
+            sys.exit(output or "Daemon disconnected before confirming the summary.")
+        logger.info("Manual summary completed for %s\n%s", target_date, output)
+        return
 
     if not config.anthropic_api_key:
         logger.error("ANTHROPIC_API_KEY must be set in .env")
@@ -236,6 +282,9 @@ def main() -> None:
 
     summary_parser = subparsers.add_parser("summary", help="Generate summary for a date")
     summary_parser.add_argument(
+        "--via-daemon", action="store_true", help="Use the running daemon's Telegram session"
+    )
+    summary_parser.add_argument(
         "-d",
         "--date",
         type=lambda s: datetime.strptime(s, "%Y-%m-%d").date(),
@@ -275,7 +324,7 @@ def main() -> None:
 
     if args.command == "summary":
         target_date = args.date or (date.today() - __import__("datetime").timedelta(days=1))
-        asyncio.run(run_summary(args.config, target_date))
+        asyncio.run(run_summary(args.config, target_date, via_daemon=args.via_daemon))
     elif args.command == "purge":
         asyncio.run(run_purge(args.config, args.before_date))
     elif args.command == "search":

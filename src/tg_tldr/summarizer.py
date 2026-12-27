@@ -1,7 +1,9 @@
 """LLM-powered summary generation using Claude."""
 
+import asyncio
 import logging
 import string
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -81,7 +83,7 @@ class Summarizer:
                 raise
         return raw
 
-    def _extract_summary_text(self, content_blocks: list[object]) -> str | None:
+    def _extract_summary_text(self, content_blocks: Sequence[object]) -> str | None:
         """Extract summary text from Anthropic content blocks."""
         text_parts: list[str] = []
         block_types: list[str] = []
@@ -152,11 +154,11 @@ class Summarizer:
         logger.info(f"Generating summary for {group.name} ({len(messages)} messages)")
 
         request = self._build_summary_request(group, prompt)
-        response = self.client.messages.create(**cast(Any, request))
+        response = await asyncio.to_thread(self.client.messages.create, **cast(Any, request))
 
         summary = self._extract_summary_text(response.content)
         if summary is None:
-            return None
+            raise ValueError("Anthropic returned no summary text")
 
         await self.db.insert_summary(group.id, group.name, target_date, summary)
         logger.info(f"Summary saved for {group.name} on {target_date}")
